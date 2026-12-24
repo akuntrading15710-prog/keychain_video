@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KeyChain Video Studio</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,Arial,sans-serif;background:#10151d;color:#eef3f8}
+*{box-sizing:border-box}body{margin:0;padding:20px;max-width:1050px;margin:auto}
+h1{font-size:1.65rem;margin:0 0 6px}.sub{color:#aebdca;margin:0 0 20px}
+.panel{background:#1a2430;border:1px solid #344252;border-radius:14px;padding:16px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+label{display:block;font-size:.92rem;color:#cbd6df;margin:10px 0 5px}
+input,select,button{width:100%;padding:10px;border-radius:8px;border:1px solid #526273;background:#101923;color:#fff}
+button{background:#1769aa;border:0;font-weight:650;cursor:pointer;margin-top:12px}button:disabled{opacity:.45;cursor:not-allowed}
+canvas{width:min(100%,512px);height:auto;image-rendering:pixelated;background:#000;border:2px solid #526273;display:block;margin:12px auto}
+.small{font-size:.85rem;color:#aebdca}.status{white-space:pre-wrap;color:#bfe6c8}
+.row{display:flex;gap:10px;align-items:center}.row>*{flex:1}
+input[type=range]{padding:0}
+</style>
+</head>
+<body>
+<h1>KeyChain Video Studio</h1>
+<p class="sub">Konverter video ke framebuffer OLED 128×64 (1-bit, 1024 byte per frame).</p>
+<div class="panel">
+ <h2>1. Masukkan video</h2>
+ <label for="file">Pilih video dari perangkat</label><input id="file" type="file" accept="video/*">
+ <label for="url">Atau URL video langsung (MP4/WebM)</label><input id="url" type="url" placeholder="https://contoh.com/video.mp4">
+ <button id="loadUrl">Muat URL</button>
+ <p class="small">URL harus berupa tautan file video langsung dan mengizinkan akses lintas situs (CORS). Tautan halaman YouTube/TikTok/Drive biasanya tidak bisa diproses langsung.</p>
+ <video id="video" controls playsinline muted style="width:100%;max-height:260px;display:none"></video>
+</div>
+<div class="panel">
+ <h2>2. Input & pengaturan</h2>
+ <div class="grid">
+  <div><label>Rotasi</label><select id="rotate"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
+  <div><label>Target FPS</label><input id="fps" type="number" min="1" max="20" value="10"></div>
+  <div><label>Scaling</label><select id="scale"><option value="fit">Fit (tanpa crop)</option><option value="fill">Fill (crop)</option></select></div>
+  <div><label>Brightness</label><input id="brightness" type="range" min="-100" max="100" value="0"></div>
+  <div><label>Contrast</label><input id="contrast" type="range" min="0" max="200" value="100"></div>
+  <div><label>Dither threshold</label><input id="threshold" type="range" min="0" max="255" value="128"></div>
+  <div><label>Offset X</label><input id="offsetX" type="number" min="-128" max="128" value="0"></div>
+  <div><label>Offset Y</label><input id="offsetY" type="number" min="-64" max="64" value="0"></div>
+  <div><label>Mode warna</label><select id="invert"><option value="0">Normal</option><option value="1">Invert</option></select></div>
+ </div>
+ <button id="preview">Perbarui preview</button>
+</div>
+<div class="panel">
+ <h2>3. Live Preview OLED 128×64</h2>
+ <canvas id="oled" width="128" height="64"></canvas>
+ <div class="row"><button id="prevFrame" disabled>Frame sebelumnya</button><button id="nextFrame" disabled>Frame berikutnya</button></div>
+ <p id="frameInfo" class="small">Belum ada video.</p>
+</div>
+<div class="panel">
+ <h2>4. Ekspor BIN</h2>
+ <p class="small">Setiap frame disimpan sebagai 1024 byte dengan susunan halaman vertikal (format framebuffer Adafruit_GFX/SSD1306).</p>
+ <button id="convert" disabled>Konversi & unduh .bin</button>
+ <p id="status" class="status"></p>
+</div>
+<script>
+const $=id=>document.getElementById(id), video=$('video'), canvas=$('oled'), ctx=canvas.getContext('2d',{willReadFrequently:true});
+let objectUrl=null, frameIndex=0, frameCount=0, busy=false;
+function setStatus(s){$('status').textContent=s}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function loadVideo(src){video.src=src;video.style.display='block';video.load();video.onloadedmetadata=()=>{$('convert').disabled=false;frameIndex=0;frameCount=Math.max(1,Math.floor(video.duration*clamp(Number($('fps').value)||10,1,20)));drawFrame(0);$('frameInfo').textContent=`Durasi ${video.duration.toFixed(2)} detik • sekitar ${frameCount} frame`;};video.onerror=()=>setStatus('Video gagal dimuat. Periksa URL, format video, atau izin CORS.');}
+$('file').addEventListener('change',e=>{if(!e.target.files[0])return;if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(e.target.files[0]);loadVideo(objectUrl);});
+$('loadUrl').onclick=()=>{const u=$('url').value.trim();if(!u)return setStatus('Masukkan URL video terlebih dahulu.');loadVideo(u);};
+function drawFrame(t){
+ if(!video.videoWidth)return;
+ const rot=Number($('rotate').value), rotated=rot===90||rot===270;
+ const sw=rotated?64:128, sh=rotated?128:64;
+ const off=document.createElement('canvas');off.width=sw;off.height=sh;
+ const o=off.getContext('2d');
+ const fit=$('scale').value==='fit';
+ const ratio=fit?Math.min(sw/video.videoWidth,sh/video.videoHeight):Math.max(sw/video.videoWidth,sh/video.videoHeight);
+ const w=video.videoWidth*ratio,h=video.videoHeight*ratio;
+ o.save();o.translate(sw/2,sh/2);o.rotate(rot*Math.PI/180);
+ // For rotated output, draw in the unrotated coordinate space.
+ const dw=rotated?sh:sw, dh=rotated?sw:sh;
+ const r=fit?Math.min(dw/video.videoWidth,dh/video.videoHeight):Math.max(dw/video.videoWidth,dh/video.videoHeight);
+ o.drawImage(video,-video.videoWidth*r/2,-video.videoHeight*r/2,video.videoWidth*r,video.videoHeight*r);o.restore();
+ const img=o.getImageData(0,0,sw,sh), dst=ctx.createImageData(128,64);
+ const bright=Number($('brightness').value), contrast=Number($('contrast').value)/100, threshold=Number($('threshold').value), inv=$('invert').value==='1';
+ for(let y=0;y<64;y++)for(let x=0;x<128;x++){
+  let sx=x-Number($('offsetX').value),sy=y-Number($('offsetY').value),val=0;
+  if(sx>=0&&sy>=0&&sx<sw&&sy<sh){let i=(sy*sw+sx)*4;val=.2126*img.data[i]+.7152*img.data[i+1]+.0722*img.data[i+2];val=clamp((val-128)*contrast+128+bright*1.27,0,255);}
+  let white=val>=threshold;if(inv)white=!white;let j=(y*128+x)*4,c=white?255:0;dst.data[j]=dst.data[j+1]=dst.data[j+2]=c;dst.data[j+3]=255;
+ }
+ ctx.putImageData(dst,0,0);$('frameInfo').textContent=`Frame ${frameIndex+1} dari sekitar ${frameCount}`;
+}
+async function seekTime(t){return new Promise((resolve,reject)=>{const done=()=>{video.removeEventListener('seeked',done);resolve();};video.addEventListener('seeked',done,{once:true});video.currentTime=t;setTimeout(()=>{video.removeEventListener('seeked',done);resolve();},1500);});}
+$('preview').onclick=()=>{if(video.readyState>=2)drawFrame(frameIndex/Math.max(1,Number($('fps').value)||10));};
+$('prevFrame').onclick=()=>{frameIndex=Math.max(0,frameIndex-1);seekTime(frameIndex/(Number($('fps').value)||10)).then(()=>drawFrame());};
+$('nextFrame').onclick=()=>{frameIndex=Math.min(frameCount-1,frameIndex+1);seekTime(frameIndex/(Number($('fps').value)||10)).then(()=>drawFrame());};
+video.addEventListener('loadeddata',()=>{$('prevFrame').disabled=$('nextFrame').disabled=false;});
+$('convert').onclick=async()=>{
+ if(busy||!video.duration||!Number.isFinite(video.duration))return;
+ busy=true;$('convert').disabled=true;
+ const fps=clamp(Number($('fps').value)||10,1,20),count=Math.max(1,Math.ceil(video.duration*fps));
+ if(count>900){setStatus('Video terlalu panjang untuk proses browser ini. Potong video menjadi 90 detik atau kurang.');busy=false;$('convert').disabled=false;return;}
+ const out=new Uint8Array(count*1024);setStatus(`Memproses ${count} frame...`);
+ for(let f=0;f<count;f++){
+  await seekTime(Math.min(video.duration-.001,f/fps));drawFrame(f/fps);
+  const px=ctx.getImageData(0,0,128,64).data,base=f*1024;
+  for(let y=0;y<64;y++)for(let x=0;x<128;x++){if(px[(y*128+x)*4]>127)out[base+x+(y>>3)*128]|=1<<(y&7);}
+  if(f%10===0){setStatus(`Memproses frame ${f+1}/${count}...`);await new Promise(r=>setTimeout(r,0));}
+ }
+ const blob=new Blob([out],{type:'application/octet-stream'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='keychain_video.bin';a.click();URL.revokeObjectURL(a.href);
+ setStatus(`Selesai! ${count} frame • ${out.length.toLocaleString()} byte. File .bin sudah diunduh.`);
+ busy=false;$('convert').disabled=false;
+};
+</script>
+</body></html>
