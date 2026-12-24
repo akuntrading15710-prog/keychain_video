@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: keychain-video-studio
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: KEYCHAIN_API_KEY
+        generateValue: true
